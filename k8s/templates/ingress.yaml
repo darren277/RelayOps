@@ -18,19 +18,19 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: flask-app
+                name: {{ .Values.flask.name }}
                 port: { number: 80 }
           - path: /webhooks
             pathType: Prefix
             backend:
               service:
-                name: mcp-ingress
+                name: {{ .Values.fastapi_ingress.name }}
                 port:
                   number: 80
           - path: /mcp
             pathType: Prefix
             backend:
               service:
-                name: mcp-server
+                name: {{ .Values.mcp_server.name }}
                 port:
                   number: 9000

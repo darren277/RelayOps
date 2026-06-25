@@ -1,13 +1,13 @@
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: mcp-server, namespace: {{ .Values.namespace }} }
+metadata: { name: {{ .Values.mcp_server.name }}, namespace: {{ .Values.namespace }} }
 spec:
   replicas: 2
-  selector: { matchLabels: { app: mcp-server } }
+  selector: { matchLabels: { app: {{ .Values.mcp_server.name }} } }
   template:
     metadata:
       labels:
-        app: mcp-server
+        app: {{ .Values.mcp_server.name }}
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/path: /metrics
@@ -16,7 +16,7 @@ spec:
       imagePullSecrets:
         - name: ecr-secret
       containers:
-        - name: mcp-server
+        - name: {{ .Values.mcp_server.name }}
           image: "{{ .Values.mcp_server.image.repository }}:{{ .Values.mcp_server.image.tag }}"
           imagePullPolicy: "{{ .Values.mcp_server.image.pullPolicy }}"
           env:
@@ -52,7 +52,7 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: mcp-server, namespace: {{ .Values.namespace }} }
+metadata: { name: {{ .Values.mcp_server.name }}, namespace: {{ .Values.namespace }} }
 spec:
-  selector: { app: mcp-server }
+  selector: { app: {{ .Values.mcp_server.name }} }
   ports: [ { port: 80, targetPort: {{ .Values.mcp_server.port }} } ]

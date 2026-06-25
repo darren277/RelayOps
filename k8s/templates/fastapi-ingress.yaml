@@ -3,11 +3,11 @@ kind: Deployment
 metadata: { name: fastapi-ingress, namespace: {{ .Values.namespace }} }
 spec:
   replicas: 2
-  selector: { matchLabels: { app: fastapi-ingress } }
+  selector: { matchLabels: { app: {{ .Values.fastapi_ingress.name }} } }
   template:
     metadata:
       labels:
-        app: fastapi-ingress
+        app: {{ .Values.fastapi_ingress.name }}
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/path: /metrics
@@ -16,7 +16,7 @@ spec:
       imagePullSecrets:
         - name: ecr-secret
       containers:
-        - name: fastapi-ingress
+        - name: {{ .Values.fastapi_ingress.name }}
           image: "{{ .Values.fastapi_ingress.image.repository }}:{{ .Values.fastapi_ingress.image.tag }}"
           imagePullPolicy: "{{ .Values.fastapi_ingress.image.pullPolicy }}"
           env:
@@ -52,7 +52,7 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: fastapi-ingress, namespace: {{ .Values.namespace }} }
+metadata: { name: {{ .Values.fastapi_ingress.name }}, namespace: {{ .Values.namespace }} }
 spec:
-  selector: { app: fastapi-ingress }
+  selector: { app: {{ .Values.fastapi_ingress.name }} }
   ports: [ { port: 80, targetPort: {{ .Values.fastapi_ingress.port }} } ]

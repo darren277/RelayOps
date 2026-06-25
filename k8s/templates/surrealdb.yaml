@@ -1,12 +1,12 @@
 apiVersion: apps/v1
 kind: StatefulSet
-metadata: { name: surrealdb, namespace: {{ .Values.namespace }} }
+metadata: { name: {{ .Values.surrealdb.name }}, namespace: {{ .Values.namespace }} }
 spec:
-  serviceName: surrealdb
+  serviceName: {{ .Values.surrealdb.name }}
   replicas: 1
-  selector: { matchLabels: { app: surrealdb } }
+  selector: { matchLabels: { app: {{ .Values.surrealdb.name }} } }
   template:
-    metadata: { labels: { app: surrealdb } }
+    metadata: { labels: { app: {{ .Values.surrealdb.name }} } }
     spec:
       securityContext:
         runAsUser: 1000
@@ -21,7 +21,7 @@ spec:
               mountPath: /mydata
               subPath: surrealdb
       containers:
-        - name: surrealdb
+        - name: {{ .Values.surrealdb.name }}
           image: surrealdb/surrealdb:latest
           args: [ "start", "--log", "info", "rocksdb:/mydata/mydatabase.db" ]
           env:
@@ -38,7 +38,7 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: surrealdb, namespace: {{ .Values.namespace }} }
+metadata: { name: {{ .Values.surrealdb.name }}, namespace: {{ .Values.namespace }} }
 spec:
   ports: [ { port: 8000 } ]
-  selector: { app: surrealdb }
+  selector: { app: {{ .Values.surrealdb.name }} }
