@@ -3,6 +3,8 @@ from mcp_init import mcp
 
 from typing import Optional
 
+from tools.helpers.op import OpenProject
+
 from settings import OPENPROJECT_URL, OPENPROJECT_API_KEY, PROJECT_IDS_DICT
 
 op = OpenProject(url=OPENPROJECT_URL, api_key=OPENPROJECT_API_KEY)
