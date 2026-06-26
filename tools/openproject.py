@@ -2,22 +2,8 @@
 from mcp_init import mcp
 
 from typing import Optional
-import os
-from pyopenproject.openproject import OpenProject
-from pyopenproject.model.project import Project
-from pyopenproject.model.work_package import WorkPackage
 
-OPENPROJECT_URL = os.getenv("OPENPROJECT_URL")
-OPENPROJECT_API_KEY = os.getenv("OPENPROJECT_API_KEY")
-
-PROJECT_IDS_DICT = {
-    "Scrum project": 2
-}
-
-TASK_TYPES = {
-    "task": 1,
-    "milestone": 2
-}
+from settings import OPENPROJECT_URL, OPENPROJECT_API_KEY, PROJECT_IDS_DICT
 
 op = OpenProject(url=OPENPROJECT_URL, api_key=OPENPROJECT_API_KEY)
 

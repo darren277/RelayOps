@@ -90,3 +90,8 @@ ALREADY_TESTED = [
     'users',
     'projects'
 ]
+
+TASK_TYPES = {
+    'task': 1,
+    'milestone': 2,
+}
