@@ -94,4 +94,5 @@ ALREADY_TESTED = [
 TASK_TYPES = {
     'task': 1,
     'milestone': 2,
+    'bug': 3
 }
