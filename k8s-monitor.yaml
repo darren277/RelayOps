@@ -1,0 +1,144 @@
+{{/*
+  kubectl-monitor.yaml
+
+  Deploys the kubectl monitor as a single-replica Deployment.
+  Includes its own ServiceAccount, ClusterRole, and ClusterRoleBinding so it
+  can read cluster-wide resources without needing cluster-admin.
+
+  Required values (add to your values.yaml):
+    kubectl_monitor.name          e.g. "kubectl-monitor"
+    kubectl_monitor.image.repository
+    kubectl_monitor.image.tag
+    kubectl_monitor.image.pullPolicy  e.g. "Always"
+    kubectl_monitor.watchNamespaces   e.g. "default,production"
+    kubectl_monitor.pollInterval      e.g. "60"
+    kubectl_monitor.relayopsUrl       e.g. "https://relayops.example.com"
+*/}}
+
+# ── ServiceAccount ────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.kubectl_monitor.name }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: {{ .Values.kubectl_monitor.name }}
+---
+# ── ClusterRole (read-only across all namespaces) ─────────────────────────────
+# Grants exactly what the monitor needs: list/get/watch on the core workload
+# resources plus events.  Nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.kubectl_monitor.name }}-reader
+  labels:
+    app: {{ .Values.kubectl_monitor.name }}
+rules:
+  # Core resources
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+      - nodes
+      - namespaces
+      - events
+    verbs: ["get", "list", "watch"]
+
+  # Apps resources
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - statefulsets
+      - daemonsets
+      - replicasets
+    verbs: ["get", "list", "watch"]
+
+  # Metrics (for kubectl top)
+  - apiGroups: ["metrics.k8s.io"]
+    resources:
+      - pods
+      - nodes
+    verbs: ["get", "list"]
+---
+# ── ClusterRoleBinding ────────────────────────────────────────────────────────
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.kubectl_monitor.name }}-reader
+  labels:
+    app: {{ .Values.kubectl_monitor.name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.kubectl_monitor.name }}-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.kubectl_monitor.name }}
+    namespace: {{ .Values.namespace }}
+---
+# ── Deployment ────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.kubectl_monitor.name }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: {{ .Values.kubectl_monitor.name }}
+spec:
+  replicas: 1   # Must be 1 — multiple replicas would duplicate alerts
+  selector:
+    matchLabels:
+      app: {{ .Values.kubectl_monitor.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.kubectl_monitor.name }}
+    spec:
+      serviceAccountName: {{ .Values.kubectl_monitor.name }}
+      imagePullSecrets:
+        - name: ecr-secret
+      containers:
+        - name: {{ .Values.kubectl_monitor.name }}
+          image: "{{ .Values.kubectl_monitor.image.repository }}:{{ .Values.kubectl_monitor.image.tag }}"
+          imagePullPolicy: "{{ .Values.kubectl_monitor.image.pullPolicy }}"
+          env:
+            - name: KUBECTL_SERVER_PORT
+              value: "5125"
+            - name: WATCH_NAMESPACES
+              value: {{ .Values.kubectl_monitor.watchNamespaces | quote }}
+            - name: POLL_INTERVAL
+              value: {{ .Values.kubectl_monitor.pollInterval | quote }}
+            - name: RELAYOPS_URL
+              value: {{ .Values.kubectl_monitor.relayopsUrl | quote }}
+            - name: RELAYOPS_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: relayops-secret
+                  key: hmacSecret
+                  optional: true   # signing is optional; remove once secret exists
+            - name: LOG_LEVEL
+              value: "INFO"
+          ports:
+            - containerPort: 5125
+              name: kubectl-sidecar
+          # Liveness: if the sidecar dies, restart the whole pod
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5125
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5125
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "256Mi"
