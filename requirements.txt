@@ -29,6 +29,7 @@ itsdangerous==2.1.2
 Jinja2==3.1.2
 joblib==1.4.2
 kombu==5.4.2
+kubernetes==36.0.2
 MarkupSafe==2.1.1
 mpmath==1.3.0
 narwhals==1.42.1
@@ -44,7 +45,7 @@ pydantic==2.13.4
 python-dateutil==2.8.2
 python-dotenv==0.21.0
 pytz==2025.2
-PyYAML==5.3.1
+PyYAML==6.0.3
 regex==2024.11.6
 requests==2.25.1
 retrying==1.3.4
