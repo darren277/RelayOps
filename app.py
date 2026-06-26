@@ -6,6 +6,7 @@ from settings import GITHUB_REPO_OWNER, GITHUB_REPO_NAME, GITHUB_TOKEN
 from settings import OPENPROJECT_URL, OPENPROJECT_API_KEY
 from settings import LLM_API_KEY
 from webhooks.webhooks import openIssueWebhook, closeIssueWebhook, reopenIssueWebhook, create_sendgrid_issue_webhook
+from webhooks.webhooks import updatedWorkPackageWebhook
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 from tasks import process_llm
 
@@ -188,7 +189,7 @@ def create_new_task(title: str, project_name: str):
     return task
 
 
-#@app.route("/openproject", methods=["POST"])
+@app.route("/openproject", methods=["POST"])
 def open_project():
     json_data = request.json
 
@@ -196,11 +197,18 @@ def open_project():
     if not action:
         return jsonify({"response_type": "ephemeral", "text": "No action provided"}), 400
 
+    work_package = json_data.get('work_package')
+
     if action == 'work_package:created':
-        work_package = json_data.get('work_package')
         subject = work_package.get('subject')
         print(f"New task created: {subject}")
         # TODO: Do other stuff...
+    if action == 'work_package:updated':
+        status_code = updatedWorkPackageWebhook(
+            issue=dict(work_package=work_package)
+        ).post()
+
+        return jsonify({"status": status_code}), 200
 
     project_title = 'unknown'
 

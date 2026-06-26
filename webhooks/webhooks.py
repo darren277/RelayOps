@@ -1,7 +1,34 @@
 """"""
-from settings import GITHUB_REPO
+from settings import GITHUB_REPO, OPENPROJECT_URL  # e.g. "https://op.arsmedicatech.com/"
 from webhooks.factories import issueWebhookFactory, sgWebhookFactory
 from webhooks.utils import SlackCommentTemplate
+
+
+updatedWorkPackageWebhook = issueWebhookFactory.createWebhook('updatedWorkPackage',
+    slack_comment_template = SlackCommentTemplate(*[
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "A work package was *updated*: <" + OPENPROJECT_URL + "work_packages/{{ work_package.id }}|#{{ work_package.id }}> — {{ work_package.subject }}"
+            }
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "{% if work_package.description and work_package.description.raw and work_package.description.raw != 'None' %}{{ work_package.description.raw | truncate(100, true) }}{% else %}_No description_{% endif %}"
+            }
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "Author: {{ work_package._embedded.author.name }}"
+            }
+        }
+    ])
+)
 
 openIssueWebhook = issueWebhookFactory.createWebhook('open',
     slack_comment_template = SlackCommentTemplate(*[
