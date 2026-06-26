@@ -10,6 +10,8 @@ from llm.tools.op import provide_work_package_output_tool
 from llm.outputs.op import WorkPackageOutput
 from pydantic import ValidationError
 
+from kubernetes import client, config
+
 
 MAX_TOOL_CALLS = 5
 
@@ -132,3 +134,61 @@ def process_llm(endpoint: str, prompt: str, response_url: str):
         "text": result_text
     }
     requests.post(response_url, json=payload)
+
+
+@celery.task
+def launch_agent_job(issue_id: str, repo: str, namespace: str = "agents"):
+    # In-cluster: uses the pod's service account.
+    # Local dev: falls back to your kubeconfig.
+    try:
+        config.load_incluster_config()
+    except config.ConfigException:
+        config.load_kube_config()
+
+    batch = client.BatchV1Api()
+
+    # Idempotency: skip if an active Job already exists for this issue
+    existing = batch.list_namespaced_job(
+        namespace=namespace,
+        label_selector=f"glitchtip-issue={issue_id}",
+    )
+    if any(j.status.active for j in existing.items):
+        return {"status": "already_running", "issue": issue_id}
+
+    job = client.V1Job(
+        metadata=client.V1ObjectMeta(
+            generate_name=f"glitchtip-fix-{issue_id}-",
+            labels={"app": "glitchtip-agent", "glitchtip-issue": issue_id},
+        ),
+        spec=client.V1JobSpec(
+            backoff_limit=1,
+            ttl_seconds_after_finished=3600,
+            active_deadline_seconds=1800,
+            template=client.V1PodTemplateSpec(
+                metadata=client.V1ObjectMeta(labels={"app": "glitchtip-agent"}),
+                spec=client.V1PodSpec(
+                    restart_policy="Never",
+                    containers=[client.V1Container(
+                        name="agent",
+                        image="registry.digitalocean.com/yourreg/glitchtip-agent:0.1.0",
+                        env=[
+                            client.V1EnvVar(name="TASK_ID", value=issue_id),
+                            client.V1EnvVar(name="REPO", value=repo),
+                            client.V1EnvVar(name="GH_PAT", value_from=client.V1EnvVarSource(
+                                secret_key_ref=client.V1SecretKeySelector(name="gh-bot", key="pat"))),
+                            client.V1EnvVar(name="OPENAI_API_KEY", value_from=client.V1EnvVarSource(
+                                secret_key_ref=client.V1SecretKeySelector(name="openai", key="api-key"))),
+                            client.V1EnvVar(name="GLITCHTIP_TOKEN", value_from=client.V1EnvVarSource(
+                                secret_key_ref=client.V1SecretKeySelector(name="glitchtip", key="token"))),
+                        ],
+                        resources=client.V1ResourceRequirements(
+                            requests={"cpu": "250m", "memory": "512Mi"},
+                            limits={"cpu": "1", "memory": "2Gi"},
+                        ),
+                    )],
+                ),
+            ),
+        ),
+    )
+    created = batch.create_namespaced_job(namespace=namespace, body=job)
+    return {"status": "launched", "job": created.metadata.name}
