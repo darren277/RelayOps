@@ -3,14 +3,13 @@ from celery import Celery
 import json
 import requests
 import openai
-from settings import LLM_API_KEY, CODING_BOT_IMAGE_FULL, CODING_BOT_DEPLOYMENT, GH_USER, GH_EMAIL, GLITCHTIP_BASE_URL
+from settings import LLM_API_KEY
 from llm.tools.op import search_wiki_tool, search_wiki
 from llm.tools.op import create_work_package_tool, create_work_package
 from llm.tools.op import provide_work_package_output_tool
 from llm.outputs.op import WorkPackageOutput
 from pydantic import ValidationError
 
-from kubernetes import client, config
 
 from settings import CELERY_BROKER_URL
 
@@ -140,61 +139,25 @@ def process_llm(endpoint: str, prompt: str, response_url: str):
 
 
 @celery.task
-def launch_agent_job(issue_id: str, repo: str, namespace: str = "agents"):
-    # In-cluster: uses the pod's service account.
-    # Local dev: falls back to your kubeconfig.
-    try:
-        config.load_incluster_config()
-    except config.ConfigException:
-        config.load_kube_config()
+def launch_coding_job(spec: dict):
+    """Start the coding bot for a spec already validated by coding_jobs.make_spec (any trigger)."""
+    import coding_jobs
+    return coding_jobs.launch(spec)
 
-    batch = client.BatchV1Api()
 
-    # Idempotency: skip if an active Job already exists for this issue
-    existing = batch.list_namespaced_job(
-        namespace=namespace,
-        label_selector=f"glitchtip-issue={issue_id}",
-    )
-    if any(j.status.active for j in existing.items):
-        return {"status": "already_running", "issue": issue_id}
-
-    job = client.V1Job(
-        metadata=client.V1ObjectMeta(
-            generate_name=f"${CODING_BOT_DEPLOYMENT}-{issue_id}-",
-            labels={"app": CODING_BOT_DEPLOYMENT, "glitchtip-issue": issue_id},
-        ),
-        spec=client.V1JobSpec(
-            backoff_limit=1,
-            ttl_seconds_after_finished=3600,
-            active_deadline_seconds=1800,
-            template=client.V1PodTemplateSpec(
-                metadata=client.V1ObjectMeta(labels={"app": CODING_BOT_DEPLOYMENT}),
-                spec=client.V1PodSpec(
-                    restart_policy="Never",
-                    containers=[client.V1Container(
-                        name="agent",
-                        image=CODING_BOT_IMAGE_FULL,
-                        env=[
-                            client.V1EnvVar(name="GH_USER", value=GH_USER),
-                            client.V1EnvVar(name="GH_EMAIL", value=GH_EMAIL),
-                            client.V1EnvVar(name="TASK_ID", value=issue_id),
-                            client.V1EnvVar(name="REPO", value=repo),
-                            client.V1EnvVar(name="GLITCHTIP_BASE_URL", value=GLITCHTIP_BASE_URL),
-                            client.V1EnvVar(name="GH_PAT", value_from=client.V1EnvVarSource(
-                                secret_key_ref=client.V1SecretKeySelector(name="coding-bot-gh", key="pat"))),
-                            client.V1EnvVar(name="OPENAI_API_KEY", value_from=client.V1EnvVarSource(
-                                secret_key_ref=client.V1SecretKeySelector(name="coding-bot-openai", key="api-key"))),
-                            client.V1EnvVar(name="GLITCHTIP_TOKEN", value_from=client.V1EnvVarSource(
-                                secret_key_ref=client.V1SecretKeySelector(name="coding-bot-glitchtip", key="token"))),
-                        ],
-                        resources=client.V1ResourceRequirements(
-                            requests={"cpu": "250m", "memory": "512Mi"},
-                            limits={"cpu": "1", "memory": "2Gi"},
-                        ),
-                    )],
-                ),
-            ),
-        ),
-    )
-    created = batch.create_namespaced_job(namespace=namespace, body=job)
-    return {"status": "launched", "job": created.metadata.name}
+@celery.task
+def launch_glitchtip_job(issue_id: str, repo: str, base: str = None):
+    """GlitchTip trigger: fetch the issue and its latest event here (the bot pod never gets the
+    GlitchTip token), scrub, and launch."""
+    import coding_jobs
+    from settings import GLITCHTIP_BASE_URL, GLITCHTIP_API_KEY, coding_bot_repos
+    headers = {"Authorization": f"Bearer {GLITCHTIP_API_KEY}"}
+    issue = requests.get(f"{GLITCHTIP_BASE_URL}/api/0/issues/{issue_id}/", headers=headers, timeout=20)
+    issue.raise_for_status()
+    event = requests.get(f"{GLITCHTIP_BASE_URL}/api/0/issues/{issue_id}/events/latest/", headers=headers,
+                         timeout=20)
+    title, instructions = coding_jobs.glitchtip_instructions(issue.json(),
+                                                             event.json() if event.ok else None)
+    spec = coding_jobs.make_spec(source="glitchtip", ref=issue_id, repo=repo, base=base, title=title,
+                                 instructions=instructions, allow=coding_bot_repos())
+    return coding_jobs.launch(spec)

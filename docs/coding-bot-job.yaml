@@ -1,35 +1,47 @@
+# Reference only: the Job that coding_jobs.launch() creates (it builds it in Python; this file
+# isn't applied). All task text is built and scrubbed by the launcher; the pod gets no GlitchTip or
+# OpenProject credentials.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: {{ .Values.codingBot.name }}-${TASK_ID}-
+  generateName: <deployment>-<source>-<ref>-      # sanitised: lowercase, RFC 1123
   labels:
-    app: {{ .Values.codingBot.name }}
-    glitchtip-issue: "${TASK_ID}"
+    app: <CODING_BOT_DEPLOYMENT>
+    coding-source: glitchtip | openproject | org
+    coding-ref: <ref>
+  annotations:
+    coding/repo: owner/name                       # must be in CODING_BOT_REPOS
+    coding/base: ""                               # empty = the repo's default branch
+    coding/branch: bot/<source>/<ref>
+    coding/title: <title>
 spec:
-  backoffLimit: 1
-  ttlSecondsAfterFinished: 3600
-  activeDeadlineSeconds: 1800        # hard kill after 30 min
+  backoffLimit: 0                    # a retry would be a second paid model run
+  ttlSecondsAfterFinished: 604800    # kept 7 days: status reads and dedupe per ref
+  activeDeadlineSeconds: 1800
   template:
-    metadata:
-      labels:
-        app: {{ .Values.codingBot.name }}
     spec:
       restartPolicy: Never
+      automountServiceAccountToken: false
       containers:
-        - name: {{ .Values.codingBot.name }}
-          image: "{{ .Values.codingBot.image.repository }}:{{ .Values.codingBot.image.tag }}"
-          imagePullPolicy: "{{ .Values.codingBot.image.pullPolicy }}"
+        - name: agent
+          image: <CODING_BOT_IMAGE_FULL>
+          terminationMessagePolicy: File     # the bot's JSON result line
           env:
-            - name: TASK_ID
-              value: "${TASK_ID}"
-            - name: REPO
-              value: "${REPO}"
+            - {name: TASK_SOURCE, value: org}
+            - {name: TASK_REF, value: <ref>}
+            - {name: REPO, value: owner/name}
+            - {name: BASE_BRANCH, value: ""}
+            - {name: BRANCH, value: bot/<source>/<ref>}
+            - {name: TASK_TITLE, value: <title>}
+            - {name: TASK_PROMPT, value: <prompt>}
+            - {name: PR_BODY, value: <body>}
+            - {name: GH_USER, value: <GH_USER>}
+            - {name: GH_EMAIL, value: <GH_EMAIL>}
+            - {name: CODEX_ARGS, value: --full-auto}
             - name: GH_PAT
               valueFrom: { secretKeyRef: { name: coding-bot-gh, key: pat } }
             - name: OPENAI_API_KEY
               valueFrom: { secretKeyRef: { name: coding-bot-openai, key: api-key } }
-            - name: GLITCHTIP_TOKEN
-              valueFrom: { secretKeyRef: { name: coding-bot-glitchtip, key: token } }
           resources:
             requests: { cpu: "250m", memory: "512Mi" }
             limits:   { cpu: "1",    memory: "2Gi" }

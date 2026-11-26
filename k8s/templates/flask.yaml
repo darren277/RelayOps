@@ -65,6 +65,23 @@ spec:
               valueFrom: { secretKeyRef: { name: rabbitmq-secret, key: pass } }
             - name: CELERY_BROKER_URL
               value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASS)@relayops-rabbitmq:5672//"
+            # ---- coding bot (coding_jobs.py)
+            - name: CODING_BOT_DEPLOYMENT
+              value: {{ .Values.codingBot.name | quote }}
+            - name: CODING_BOT_IMAGE_FULL
+              value: "{{ .Values.codingBot.image.repository }}:{{ .Values.codingBot.image.tag }}"
+            - name: GH_USER
+              value: {{ .Values.codingBot.ghUser | default "relayops-bot" | quote }}
+            - name: GH_EMAIL
+              value: {{ .Values.codingBot.ghEmail | default "relayops-bot@users.noreply.github.com" | quote }}
+            - name: CODING_BOT_REPOS
+              value: {{ .Values.codingBot.repos | default "" | quote }}
+            - name: CODING_BOT_OP_RULES
+              value: {{ .Values.codingBot.opRules | default list | toJson | quote }}
+            - name: CODING_BOT_CODEX_ARGS
+              value: {{ .Values.codingBot.codexArgs | default "--full-auto" | quote }}
+            - name: CODING_JOBS_TOKEN
+              valueFrom: { secretKeyRef: { name: coding-jobs-secret, key: token, optional: true } }
           ports: [ { containerPort: {{ .Values.flask.port }} } ]
 ---
 apiVersion: v1

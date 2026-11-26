@@ -10,7 +10,9 @@ from tools.helpers.op import OpenProject, Project, WorkPackage
 from webhooks.webhooks import openIssueWebhook, closeIssueWebhook, reopenIssueWebhook, create_sendgrid_issue_webhook
 from webhooks.webhooks import updatedWorkPackageWebhook
 
-from tasks import process_llm, launch_agent_job
+from tasks import process_llm, launch_coding_job, launch_glitchtip_job
+import coding_jobs
+from settings import CODING_JOBS_TOKEN, CODING_BOT_OP_RULES, coding_bot_repos, GITHUB_TOKEN as _GH_TOKEN
 
 import json
 
@@ -188,6 +190,12 @@ def open_project():
         return jsonify({"response_type": "ephemeral", "text": "No action provided"}), 400
 
     work_package = json_data.get('work_package')
+
+    if action in ('work_package:created', 'work_package:updated') and isinstance(work_package, dict):
+        try:
+            _maybe_start_op_coding_job(work_package)
+        except Exception as e:      # the bot is optional; never break the existing webhook handling
+            print(f"[openproject] coding bot trigger failed: {e}")
 
     if action == 'work_package:created':
         subject = work_package.get('subject')
@@ -596,6 +604,13 @@ def glitchtip_event_listener():
     if not hmac.compare_digest(token, GLITCHTIP_WEBHOOK_TOKEN):
         return jsonify({"error": "unauthorized"}), 401
 
+    try:
+        repo = coding_jobs.check_repo(repo, coding_bot_repos())
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except PermissionError as e:
+        return jsonify({"error": str(e)}), 403
+
     # ── Extract fields from payload ─────────────────────────────────────
     issue_id     = str(payload.get('id', ''))
     title        = payload.get('title', 'Unknown error')
@@ -669,16 +684,103 @@ def glitchtip_event_listener():
     #     )
     #     process_llm.delay('llm_investigate_error', agent_prompt, '')
     #     results['agent'] = 'dispatched'
-    if wp_id:
-        launch_agent_job.delay(issue_id=issue_id, repo=repo)
+    if wp_id and event_type == 'new_issue':
+        launch_glitchtip_job.delay(issue_id=issue_id, repo=repo)
         results['agent'] = 'dispatched'
     else:
-        results['agent'] = 'stubbed'
+        results['agent'] = 'skipped'
 
     return jsonify({"status": "ok", "results": results}), 200
 
 
 # Pretty print backup JSONs...
+# ── Coding bot: OpenProject trigger and the org layer's API ─────────────────
+
+def _maybe_start_op_coding_job(work_package: dict):
+    try:
+        rules = json.loads(CODING_BOT_OP_RULES or "[]")
+    except ValueError:
+        print("[openproject] CODING_BOT_OP_RULES is not valid JSON; trigger disabled")
+        return None
+    hit = coding_jobs.match_openproject(work_package, rules)
+    if not hit:
+        return None
+    title, instructions = coding_jobs.openproject_instructions(work_package)
+    spec = coding_jobs.make_spec(source="openproject", ref=work_package.get("id"), repo=hit["repo"],
+                                 base=hit.get("base"), title=title, instructions=instructions,
+                                 allow=coding_bot_repos())
+    launch_coding_job.delay(spec)
+    print(f"[openproject] coding bot dispatched for work package {work_package.get('id')}")
+    return spec["ref"]
+
+
+def _coding_auth():
+    """Bearer CODING_JOBS_TOKEN, or None when it checks out (a response otherwise)."""
+    if not CODING_JOBS_TOKEN:
+        return jsonify({"error": "coding jobs API disabled (CODING_JOBS_TOKEN unset)"}), 503
+    got = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(got, f"Bearer {CODING_JOBS_TOKEN}"):
+        return jsonify({"error": "unauthorized"}), 401
+    return None
+
+
+@app.route('/coding-jobs', methods=['POST'])
+def coding_jobs_create():
+    """The org layer asks for a job. Body: {ref, repo, title, instructions, base?}. Always source=org."""
+    denied = _coding_auth()
+    if denied:
+        return denied
+    body = request.get_json(silent=True) or {}
+    try:
+        spec = coding_jobs.make_spec(source="org", ref=body.get("ref", ""), repo=body.get("repo", ""),
+                                     base=body.get("base") or None, title=body.get("title", ""),
+                                     instructions=body.get("instructions", ""), allow=coding_bot_repos())
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except PermissionError as e:
+        return jsonify({"error": str(e)}), 403
+    launch_coding_job.delay(spec)
+    return jsonify({"status": "accepted", "source": "org", "ref": spec["ref"], "branch": spec["branch"]}), 202
+
+
+def _with_checks(s):
+    res = (s or {}).get("result") or {}
+    if s and res.get("result") == "pr" and res.get("head_sha"):
+        try:
+            s["checks"] = coding_jobs.pr_checks(s["repo"], res["head_sha"], _GH_TOKEN)
+        except Exception as e:
+            s["checks"] = {"state": "unknown", "error": str(e)[:200]}
+    return s
+
+
+@app.route('/coding-jobs/<source>/<ref>', methods=['GET'])
+def coding_jobs_status(source, ref):
+    denied = _coding_auth()
+    if denied:
+        return denied
+    if source not in coding_jobs.SOURCES:
+        return jsonify({"error": "unknown source"}), 400
+    try:
+        s = coding_jobs.status(source, ref)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if s is None:
+        return jsonify({"status": "unknown", "source": source, "ref": ref}), 404
+    return jsonify(_with_checks(s)), 200
+
+
+@app.route('/coding-jobs', methods=['GET'])
+def coding_jobs_list():
+    """Recent jobs from every trigger, so the org can show GlitchTip/OpenProject PRs for review too."""
+    denied = _coding_auth()
+    if denied:
+        return denied
+    source = request.args.get("source") or None
+    if source and source not in coding_jobs.SOURCES:
+        return jsonify({"error": "unknown source"}), 400
+    return jsonify({"jobs": [_with_checks(j) for j in coding_jobs.list_jobs(source)]}), 200
+
+
 @app.route('/backups/<folder>/<filename>')
 def backups(folder, filename):
     if filename not in [

@@ -110,9 +110,28 @@ CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "amqp://guest:guest@rela
 DOCKER_REGISTRY = os.getenv("DOCKER_REGISTRY")
 CODING_BOT_IMAGE = os.getenv("CODING_BOT_IMAGE")
 CODING_BOT_VERSION = os.getenv("CODING_BOT_VERSION")
-CODING_BOT_IMAGE_FULL = f"{DOCKER_REGISTRY}/{CODING_BOT_IMAGE}:{CODING_BOT_VERSION}"
+# In the cluster the chart sets CODING_BOT_IMAGE_FULL; locally it is built from the parts.
+CODING_BOT_IMAGE_FULL = os.getenv("CODING_BOT_IMAGE_FULL") or f"{DOCKER_REGISTRY}/{CODING_BOT_IMAGE}:{CODING_BOT_VERSION}"
 
 CODING_BOT_DEPLOYMENT = os.getenv("CODING_BOT_DEPLOYMENT")
 
 GH_USER = os.getenv("GH_USER")
 GH_EMAIL = os.getenv("GH_EMAIL")
+
+
+# ---- coding bot (coding_jobs.py)
+# Repos the bot may work on, whatever triggered it: comma-separated owner/name. Empty = nothing runs.
+CODING_BOT_REPOS = os.getenv("CODING_BOT_REPOS", "")
+# Bearer token the org layer (local_mcp_server org/coding.py) uses for /coding-jobs.
+CODING_JOBS_TOKEN = os.getenv("CODING_JOBS_TOKEN", "")
+# Extra arguments for `codex exec` inside the bot (it needs write access to the clone).
+CODING_BOT_CODEX_ARGS = os.getenv("CODING_BOT_CODEX_ARGS", "--full-auto")
+# OpenProject trigger rules (JSON list). Each rule: {"match": {<dotted path in the webhook's
+# work_package>: value, ...}, "repo": "owner/name" | "repo_from": "<dotted path>", "base": optional}.
+# Example: [{"match": {"_links.type.title": "Bug", "_links.status.title": "Ready for bot"},
+#            "repo": "ArsMedicaTech/testing"}]
+CODING_BOT_OP_RULES = os.getenv("CODING_BOT_OP_RULES", "[]")
+
+
+def coding_bot_repos() -> set:
+    return {r.strip() for r in CODING_BOT_REPOS.split(",") if r.strip()}

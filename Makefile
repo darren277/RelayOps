@@ -77,12 +77,16 @@ docker-coding-bot:
 	docker build -t $(DOCKER_REGISTRY)/$(CODING_BOT_IMAGE):$(CODING_BOT_VERSION) -f micro/coding/Dockerfile ./micro/coding
 	docker push $(DOCKER_REGISTRY)/$(CODING_BOT_IMAGE):$(CODING_BOT_VERSION)
 
-# the glitchtip secret in the job is for reading GlitchTip details from inside the container
-# for a smoke test you can stub it with a placeholder
+# The bot pod gets only the GitHub PAT and the OpenAI key. GlitchTip details are fetched (and
+# scrubbed) by the celery worker, so the pod needs no GlitchTip secret any more.
 coding-bot-secrets:
 	kubectl -n $(AGENTS_NAMESPACE) create secret generic coding-bot-gh --from-literal=pat=$(CODING_BOT_GH)
 	kubectl -n $(AGENTS_NAMESPACE) create secret generic coding-bot-openai --from-literal=api-key=$(CODING_BOT_OPENAI_API_KEY)
-	kubectl -n $(AGENTS_NAMESPACE) create secret generic coding-bot-glitchtip --from-literal=token=$(GLITCHTIP_WEKBHOOK_TOKEN)
+
+# Bearer token for /coding-jobs (the org layer in local_mcp_server). Same value goes in the org's
+# RELAYOPS_CODING_TOKEN. Generate: python -c "import secrets; print(secrets.token_urlsafe(32))"
+coding-jobs-secret:
+	kubectl -n $(NAMESPACE) create secret generic coding-jobs-secret --from-literal=token=$(CODING_JOBS_TOKEN)
 
 
 # test repo: https://github.com/ArsMedicaTech/testing
