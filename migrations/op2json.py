@@ -1,7 +1,6 @@
 """"""
 from settings import OPENPROJECT_URL, OPENPROJECT_API_KEY, OP_JSON_OUTPUT_PATH, ALREADY_TESTED
-from pyopenproject.openproject import OpenProject
-import pyopenproject
+from tools.helpers.op import OpenProject
 
 import json
 

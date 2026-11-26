@@ -7,6 +7,8 @@ set -euo pipefail
 : "${REPO:?missing}"
 : "${GLITCHTIP_TOKEN:?missing}"
 : "${GLITCHTIP_BASE_URL:?missing}"
+: "${GH_USER:?missing}"
+: "${GH_EMAIL:?missing}"
 
 # 1. Fetch full issue context from GlitchTip
 CTX=$(curl -fsSL \
@@ -35,13 +37,11 @@ BODY="Culprit: ${CULPRIT}
 ${STACKTRACE}"
 
 # 2. Clone with token auth
-# no mint_token.py, no .pem mount
 TOKEN="${GH_PAT}"
 
 git clone "https://x-access-token:${TOKEN}@github.com/${REPO}.git" repo
-# ...or username form: https://${BOT_USER}:${TOKEN}@github.com/${REPO}.git
-git config user.name "amt-bot"
-git config user.email "<the bot account's email or its noreply git email>"
+git config --global user.name "$GH_USER"
+git config --global user.email "$GH_EMAIL"
 
 cd repo
 BRANCH="glitchtip/${TASK_ID}"

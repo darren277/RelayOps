@@ -1,5 +1,9 @@
 include .env
 
+FLASK_DEPLOYMENT=relayops
+
+
+
 
 # Docker
 auth:
@@ -25,6 +29,7 @@ docker-ingress:
 	docker push $(DOCKER_REGISTRY)/$(FASTAPI_INGRESS_IMAGE):$(FASTAPI_INGRESS_VERSION)
 	kubectl rollout restart deployment $(FASTAPI_INGRESS_DEPLOYMENT) --namespace=$(NAMESPACE)
 
+NAMESPACE=arsmedicatech-synapticl
 
 # Kubernetes and Helm
 k8s-init:
@@ -33,11 +38,61 @@ k8s-init:
 k8s-auth:
 	kubectl create secret docker-registry ecr-secret --docker-server=$(DOCKER_REGISTRY) --docker-username=AWS --docker-password=$(DOCKER_PASSWORD) --namespace=$(NAMESPACE)
 
+glitchtip-secrets:
+	kubectl -n $(NAMESPACE) create secret generic glitchtip-secret --from-literal=apiKey=$(GLITCHTIP_API_KEY) --from-literal=webhookToken=$(GLITCHTIP_WEBHOOK_TOKEN)
+
 SECRETS=--set surrealdb.secret.user=$(SURREALDB_USER) --set surrealdb.secret.pass=$(SURREALDB_PASS) --set openai.secret.apiKey=$(OPENAI_API_KEY) --set github.secret.apiKey=$(GITHUB_API_KEY) --set slack.secret.apiKey=$(SLACK_API_KEY)
 k8s-deploy:
-	kubectl create namespace $(NAMESPACE) || true
-	helm upgrade --install $(NAMESPACE) ./k8s --namespace $(NAMESPACE) $(SECRETS) -f ./k8s/values.yaml
+	helm upgrade --install $(NAMESPACE) ./k8s --namespace $(NAMESPACE) -f ./k8s/values.yaml
 
 k8s-debug:
 	kubectl create namespace $(NAMESPACE) --dry-run=client -o yaml | kubectl apply -f -
 	helm template $(NAMESPACE) ./k8s -f ./k8s/values.yaml | kubectl apply --namespace $(NAMESPACE) -f - --dry-run=server
+
+
+# kubectl create secret generic gh-bot --from-literal=pat='github_pat_xxx'
+
+# Rotation. Short-lived App tokens auto-expired; a PAT doesn't. Put a calendar reminder ~1 week before expiry, and treat kubectl create secret ... --dry-run=client -o yaml | kubectl apply -f - as your rotation command so it's a one-liner.
+# Branch protection still applies. Since the PR author is now a regular user, make sure your protection rules don't accidentally let the bot's own PRs be merged without the human review you want. Require a review from someone other than the author.
+
+# docker build -t registry.digitalocean.com/yourreg/coding-bot-job:0.1.0 .
+# docker push registry.digitalocean.com/yourreg/coding-bot-job:0.1.0
+
+# kubectl create secret generic glitchtip-webhook --from-literal=token='<output of secrets.token_urlsafe(32)>'
+
+
+# kubectl create ns agents
+
+
+create-micro-repos:
+	aws ecr create-repository --repository-name $(KUBECTL_SERVER_IMAGE) --region us-east-1 || true
+	aws ecr create-repository --repository-name $(CODING_BOT_IMAGE) --region us-east-1 || true
+
+docker-kubectl-server:
+	docker build --build-arg PORT=$(KUBECTL_SERVER_PORT) -t $(DOCKER_REGISTRY)/$(KUBECTL_SERVER_IMAGE):$(KUBECTL_SERVER_VERSION) -f micro/kubectl/Dockerfile .
+	docker push $(DOCKER_REGISTRY)/$(KUBECTL_SERVER_IMAGE):$(KUBECTL_SERVER_VERSION)
+	kubectl rollout restart deployment $(KUBECTL_SERVER_DEPLOYMENT) --namespace=$(NAMESPACE)
+
+docker-coding-bot:
+	docker build -t $(DOCKER_REGISTRY)/$(CODING_BOT_IMAGE):$(CODING_BOT_VERSION) -f micro/coding/Dockerfile ./micro/coding
+	docker push $(DOCKER_REGISTRY)/$(CODING_BOT_IMAGE):$(CODING_BOT_VERSION)
+
+# the glitchtip secret in the job is for reading GlitchTip details from inside the container
+# for a smoke test you can stub it with a placeholder
+coding-bot-secrets:
+	kubectl -n $(AGENTS_NAMESPACE) create secret generic coding-bot-gh --from-literal=pat=$(CODING_BOT_GH)
+	kubectl -n $(AGENTS_NAMESPACE) create secret generic coding-bot-openai --from-literal=api-key=$(CODING_BOT_OPENAI_API_KEY)
+	kubectl -n $(AGENTS_NAMESPACE) create secret generic coding-bot-glitchtip --from-literal=token=$(GLITCHTIP_WEKBHOOK_TOKEN)
+
+
+# test repo: https://github.com/ArsMedicaTech/testing
+
+# OPENPROJECT_API_KEY
+op-secret:
+	kubectl -n $(NAMESPACE) create secret generic op-secret --from-literal=apiKey=$(OPENPROJECT_API_KEY)
+
+rabbitmq-secret:
+	kubectl -n $(NAMESPACE) create secret generic rabbitmq-secret --from-literal=user=relayops --from-literal=pass=$(RABBITMQ_PASSWORD)
+
+rabbitmq-console:
+	kubectl port-forward -n $(NAMESPACE) svc/relayops-rabbitmq 15672:15672

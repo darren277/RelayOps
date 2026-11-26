@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: {{ .Values.rabbitmq.name }}, namespace: {{ .Values.namespace }} }
+spec:
+  serviceName: {{ .Values.rabbitmq.name }}
+  replicas: 1
+  selector: { matchLabels: { app: {{ .Values.rabbitmq.name }} } }
+  template:
+    metadata: { labels: { app: {{ .Values.rabbitmq.name }} } }
+    spec:
+      containers:
+        - name: {{ .Values.rabbitmq.name }}
+          image: rabbitmq:3.13-management-alpine
+          ports:
+            - { containerPort: 5672 }   # AMQP
+            - { containerPort: 15672 }  # management UI
+          env:
+            - { name: RABBITMQ_DEFAULT_USER, valueFrom: { secretKeyRef: { name: rabbitmq-secret, key: user } } }
+            - { name: RABBITMQ_DEFAULT_PASS, valueFrom: { secretKeyRef: { name: rabbitmq-secret, key: pass } } }
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/rabbitmq }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ ReadWriteOnce ]
+        resources: { requests: { storage: 2Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: {{ .Values.rabbitmq.name }}, namespace: {{ .Values.namespace }} }
+spec:
+  ports:
+    - { name: amqp, port: 5672 }
+    - { name: management, port: 15672 }
+  selector: { app: {{ .Values.rabbitmq.name }} }

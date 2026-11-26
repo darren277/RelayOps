@@ -1,8 +1,10 @@
 """"""
-from settings import PROJECT_IDS_DICT
+import json
+
+from settings import PROJECT_IDS_DICT, OPENPROJECT_URL, OPENPROJECT_API_KEY, Normal
 from pydantic import BaseModel
-from pyopenproject.model.work_package import WorkPackage
-from pyopenproject.model.project import Project
+from tools.helpers.op import Project, WorkPackage, OpenProject, Status
+
 
 class WorkPackageOutput(BaseModel):
     title: str
@@ -39,7 +41,7 @@ def parse_task(project, title, attrs):
     priority = attrs.get('priority', Normal)
     if priority: _links['priority'] = dict(href=f"/api/v3/priorities/{priority.id}")
 
-    status = attrs.get('status', Status(1, 'New', False, '#1098AD', True))
+    status = attrs.get('status', Status({"id": 1, "name": "New", "isClosed": False, "colour": "#1098AD", "isDefault": True}))
     if status: _links['status'] = dict(href=f"/api/v3/statuses/{status.id}")
 
     author: int = attrs.get('author', None)
@@ -85,6 +87,8 @@ def create_new_task(title: str, project_name: str, **attrs):
         :status: Status
     :return:
     '''
+    op = OpenProject(url=OPENPROJECT_URL, api_key=OPENPROJECT_API_KEY)
+
     project_id = PROJECT_IDS_DICT[project_name]
     project = Project(dict(id=project_id))
     try:
@@ -104,9 +108,11 @@ def create_new_task(title: str, project_name: str, **attrs):
 
         if task is None:
             raise Exception(f"Failed to create task: {title}")
-    except BusinessError as e:
+    except Exception as e:
         direct_cause = e.__cause__
-        if isinstance(direct_cause, RequestError):
+        #if isinstance(direct_cause, 'RequestError'):
+        print(f"DIRECT CAUSE:", direct_cause)
+        if 1 > 2:
             try:
                 error_json = direct_cause.args[0]
 
@@ -130,7 +136,6 @@ def create_new_task(title: str, project_name: str, **attrs):
                     print(f"--- Error: {error['message']}")
 
             except Exception:
-                pass
-    except Exception as e:
+                raise Exception(f"Failed to create task: {title}")
         raise Exception(f"Failed to create task. {e}")
     return task

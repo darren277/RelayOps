@@ -1,0 +1,35 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: {{ .Values.codingBot.name }}-${TASK_ID}-
+  labels:
+    app: {{ .Values.codingBot.name }}
+    glitchtip-issue: "${TASK_ID}"
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 3600
+  activeDeadlineSeconds: 1800        # hard kill after 30 min
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.codingBot.name }}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: {{ .Values.codingBot.name }}
+          image: "{{ .Values.codingBot.image.repository }}:{{ .Values.codingBot.image.tag }}"
+          imagePullPolicy: "{{ .Values.codingBot.image.pullPolicy }}"
+          env:
+            - name: TASK_ID
+              value: "${TASK_ID}"
+            - name: REPO
+              value: "${REPO}"
+            - name: GH_PAT
+              valueFrom: { secretKeyRef: { name: coding-bot-gh, key: pat } }
+            - name: OPENAI_API_KEY
+              valueFrom: { secretKeyRef: { name: coding-bot-openai, key: api-key } }
+            - name: GLITCHTIP_TOKEN
+              valueFrom: { secretKeyRef: { name: coding-bot-glitchtip, key: token } }
+          resources:
+            requests: { cpu: "250m", memory: "512Mi" }
+            limits:   { cpu: "1",    memory: "2Gi" }

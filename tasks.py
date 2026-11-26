@@ -3,7 +3,7 @@ from celery import Celery
 import json
 import requests
 import openai
-from settings import LLM_API_KEY
+from settings import LLM_API_KEY, CODING_BOT_IMAGE_FULL, CODING_BOT_DEPLOYMENT, GH_USER, GH_EMAIL, GLITCHTIP_BASE_URL
 from llm.tools.op import search_wiki_tool, search_wiki
 from llm.tools.op import create_work_package_tool, create_work_package
 from llm.tools.op import provide_work_package_output_tool
@@ -12,11 +12,14 @@ from pydantic import ValidationError
 
 from kubernetes import client, config
 
+from settings import CELERY_BROKER_URL
+
 
 MAX_TOOL_CALLS = 5
 
 
-celery = Celery("app", broker="amqp://guest@localhost//")
+celery = Celery('tasks', broker=CELERY_BROKER_URL)
+
 
 ENDPOINTS = dict(
     llm_create_task=dict(
@@ -157,29 +160,32 @@ def launch_agent_job(issue_id: str, repo: str, namespace: str = "agents"):
 
     job = client.V1Job(
         metadata=client.V1ObjectMeta(
-            generate_name=f"glitchtip-fix-{issue_id}-",
-            labels={"app": "glitchtip-agent", "glitchtip-issue": issue_id},
+            generate_name=f"${CODING_BOT_DEPLOYMENT}-{issue_id}-",
+            labels={"app": CODING_BOT_DEPLOYMENT, "glitchtip-issue": issue_id},
         ),
         spec=client.V1JobSpec(
             backoff_limit=1,
             ttl_seconds_after_finished=3600,
             active_deadline_seconds=1800,
             template=client.V1PodTemplateSpec(
-                metadata=client.V1ObjectMeta(labels={"app": "glitchtip-agent"}),
+                metadata=client.V1ObjectMeta(labels={"app": CODING_BOT_DEPLOYMENT}),
                 spec=client.V1PodSpec(
                     restart_policy="Never",
                     containers=[client.V1Container(
                         name="agent",
-                        image="registry.digitalocean.com/yourreg/glitchtip-agent:0.1.0",
+                        image=CODING_BOT_IMAGE_FULL,
                         env=[
+                            client.V1EnvVar(name="GH_USER", value=GH_USER),
+                            client.V1EnvVar(name="GH_EMAIL", value=GH_EMAIL),
                             client.V1EnvVar(name="TASK_ID", value=issue_id),
                             client.V1EnvVar(name="REPO", value=repo),
+                            client.V1EnvVar(name="GLITCHTIP_BASE_URL", value=GLITCHTIP_BASE_URL),
                             client.V1EnvVar(name="GH_PAT", value_from=client.V1EnvVarSource(
-                                secret_key_ref=client.V1SecretKeySelector(name="gh-bot", key="pat"))),
+                                secret_key_ref=client.V1SecretKeySelector(name="coding-bot-gh", key="pat"))),
                             client.V1EnvVar(name="OPENAI_API_KEY", value_from=client.V1EnvVarSource(
-                                secret_key_ref=client.V1SecretKeySelector(name="openai", key="api-key"))),
+                                secret_key_ref=client.V1SecretKeySelector(name="coding-bot-openai", key="api-key"))),
                             client.V1EnvVar(name="GLITCHTIP_TOKEN", value_from=client.V1EnvVarSource(
-                                secret_key_ref=client.V1SecretKeySelector(name="glitchtip", key="token"))),
+                                secret_key_ref=client.V1SecretKeySelector(name="coding-bot-glitchtip", key="token"))),
                         ],
                         resources=client.V1ResourceRequirements(
                             requests={"cpu": "250m", "memory": "512Mi"},

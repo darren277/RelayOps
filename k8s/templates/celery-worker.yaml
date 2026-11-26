@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: {{ .Values.celeryWorker.name }}, namespace: {{ .Values.namespace }} }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: {{ .Values.celeryWorker.name }} } }
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.celeryWorker.name }}
+    spec:
+      serviceAccountName: relayops-worker
+      imagePullSecrets:
+        - name: ecr-secret
+      containers:
+        - name: {{ .Values.celeryWorker.name }}
+          image: "{{ .Values.flask.image.repository }}:{{ .Values.flask.image.tag }}"
+          imagePullPolicy: "{{ .Values.flask.image.pullPolicy }}"
+          command: ["celery", "-A", "tasks", "worker", "--loglevel=info"]
+          env:
+            - name: SURREALDB_HOST
+              value: {{ .Values.surrealdb.host | quote }}
+            - name: SURREALDB_PORT
+              value: {{ .Values.surrealdb.port | quote }}
+            - name: SURREALDB_NS
+              value: {{ .Values.surrealdb.namespace | quote }}
+            - name: SURREALDB_DB
+              value: {{ .Values.surrealdb.database | quote }}
+            - name: SURREALDB_USER
+              valueFrom: { secretKeyRef: { name: surreal-secret, key: user } }
+            - name: SURREALDB_PASS
+              valueFrom: { secretKeyRef: { name: surreal-secret, key: pass } }
+            - name: GITHUB_REPO
+              value: {{ .Values.github.repo | quote }}
+            - name: GITHUB_REPO_OWNER
+              value: {{ .Values.github.repoOwner | quote }}
+            - name: GITHUB_REPO_NAME
+              value: {{ .Values.github.repoName | quote }}
+            - name: GITHUB_TOKEN
+              valueFrom: { secretKeyRef: { name: github-secret, key: apiKey } }
+            - name: LLM_API_KEY
+              valueFrom: { secretKeyRef: { name: openai-secret, key: apiKey } }
+            - name: SLACK_API_KEY
+              valueFrom: { secretKeyRef: { name: slack-secret, key: apiKey } }
+            - name: SLACK_RELAY_ENDPOINT
+              value: {{ .Values.slack.relayEndpoint | quote }}
+            - name: OPENPROJECT_URL
+              value: {{ .Values.op.url }}
+            - name: OPENPROJECT_API_KEY
+              valueFrom: { secretKeyRef: { name: op-secret, key: apiKey } }
+            - name: GLITCHTIP_BASE_URL
+              value: {{ .Values.glitchtip.url }}
+            - name: GLITCHTIP_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ .Values.glitchtip.secret.name }}, key: apiKey } }
+            - name: GLITCHTIP_WEBHOOK_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.glitchtip.secret.name }}, key: webhookToken } }
+            - name: RABBITMQ_USER
+              valueFrom: { secretKeyRef: { name: rabbitmq-secret, key: user } }
+            - name: RABBITMQ_PASS
+              valueFrom: { secretKeyRef: { name: rabbitmq-secret, key: pass } }
+            - name: CELERY_BROKER_URL
+              value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASS)@relayops-rabbitmq:5672//"
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }

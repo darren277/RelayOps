@@ -1,14 +1,16 @@
 """"""
-from sympy import use
-from werkzeug import run_simple
-from settings import MALFORMED_REQUEST, NO_SUCH_ENDPOINT, SUCCESS, SLACK_UNREACHABLE, PORT, PROJECT_IDS_DICT
+import hmac
+
+from settings import MALFORMED_REQUEST, NO_SUCH_ENDPOINT, SUCCESS, SLACK_UNREACHABLE, PORT, PROJECT_IDS_DICT, TASK_TYPES
 from settings import GITHUB_REPO_OWNER, GITHUB_REPO_NAME, GITHUB_TOKEN
 from settings import OPENPROJECT_URL, OPENPROJECT_API_KEY
-from settings import LLM_API_KEY
+from settings import GLITCHTIP_WEBHOOK_TOKEN
+from tools.helpers.op import OpenProject, Project, WorkPackage
+
 from webhooks.webhooks import openIssueWebhook, closeIssueWebhook, reopenIssueWebhook, create_sendgrid_issue_webhook
 from webhooks.webhooks import updatedWorkPackageWebhook
-from werkzeug.middleware.dispatcher import DispatcherMiddleware
-from tasks import process_llm
+
+from tasks import process_llm, launch_agent_job
 
 import json
 
@@ -16,9 +18,6 @@ import gc
 
 import uuid
 
-from pyopenproject.openproject import OpenProject
-from pyopenproject.model.project import Project
-from pyopenproject.model.work_package import WorkPackage
 
 op = OpenProject(url=OPENPROJECT_URL, api_key=OPENPROJECT_API_KEY)
 
@@ -151,15 +150,6 @@ def slack_github_issue():
     return jsonify({"response_type": "ephemeral", "text": f"Your issue was created on GitHub: {issue_title}"}), 200
 
 
-PROJECT_IDS_DICT = {
-    'Scrum project': 2
-}
-
-TASK_TYPES = {
-    'task': 1,
-    'milestone': 2
-}
-
 
 def create_new_task(title: str, project_name: str):
     project_id = PROJECT_IDS_DICT[project_name]
@@ -263,6 +253,217 @@ def slack_llm_wiki():
         "text": "Working on your request... I'll be back with an answer shortly."
     }), 200
 
+"""
+app_k8s_route.py
+
+Drop this into app.py alongside the /glitchtip route.
+Receives structured incident payloads from monitor.py and fans out to:
+    A) Slack notification
+    B) OpenProject bug WP  (deduped on namespace/kind/name/reason)
+    C) LLM triage agent    (stubbed — same pattern as /glitchtip)
+
+Payload shape from monitor.py
+------------------------------
+{
+    "source":     "kubernetes",
+    "namespace":  "production",
+    "kind":       "Deployment",
+    "name":       "reasoning-engine",
+    "reason":     "pods_not_ready",
+    "detail":     "reasoning-engine: 0/2 pods ready",
+    "severity":   "error",
+    "diagnostic": {
+        "describe":        "...",
+        "failing_pods":    ["reasoning-engine-abc-123"],
+        "logs_reasoning-engine-abc-123": "..."
+    }
+}
+"""
+
+# ── Imports to add at the top of app.py ──────────────────────────────────────
+# from webhooks.k8s import create_k8s_webhook    # see webhooks/k8s.py below
+# (or inline the Slack post here if you prefer not to add another webhook module)
+
+import hashlib, hmac as hmaclib
+
+# ── In-process dedup (same pattern as GlitchTip) ─────────────────────────────
+_k8s_resource_to_wp: dict[str, int] = {}
+
+def _k8s_dedup_key(namespace, kind, name, reason):
+    return f"{namespace}/{kind}/{name}/{reason}"
+
+
+def _get_or_create_k8s_bug_wp(namespace, kind, name, reason, detail, diagnostic):
+    """Returns (wp_id, created: bool). Deduped on namespace/kind/name/reason."""
+    key = _k8s_dedup_key(namespace, kind, name, reason)
+    if key in _k8s_resource_to_wp:
+        return _k8s_resource_to_wp[key], False
+
+    from llm.outputs.op import create_new_task
+    from settings import TASK_TYPES, PROJECT_IDS_DICT
+
+    bug_type_id = TASK_TYPES.get('bug')
+    if bug_type_id is None:
+        raise ValueError("TASK_TYPES['bug'] not configured")
+
+    # Truncate diagnostic text so the WP description stays readable
+    diag_summary = ""
+    if diagnostic.get("describe"):
+        diag_summary += f"**kubectl describe:**\n```\n{diagnostic['describe'][:1000]}\n```\n\n"
+    for k, v in diagnostic.items():
+        if k.startswith("logs_") and v:
+            diag_summary += f"**{k}:**\n```\n{str(v)[:500]}\n```\n\n"
+
+    description_raw = (
+        f"**Source:** Kubernetes  \n"
+        f"**Namespace:** `{namespace}`  \n"
+        f"**Kind:** {kind}  \n"
+        f"**Resource:** `{name}`  \n"
+        f"**Reason:** `{reason}`  \n\n"
+        f"{detail}\n\n"
+        f"{diag_summary}"
+    )
+
+    class _BugType:
+        id = bug_type_id
+
+    wp = create_new_task(
+        title=f"[K8S] {kind}/{name} — {reason}",
+        project_name=list(PROJECT_IDS_DICT.keys())[0],
+        type=_BugType(),
+        description=dict(
+            format='markdown',
+            raw=description_raw,
+            html=f'<p>{description_raw}</p>',
+        ),
+    )
+
+    wp_id = wp.id if wp and hasattr(wp, 'id') else None
+    if wp_id:
+        _k8s_resource_to_wp[key] = wp_id
+
+    return wp_id, True
+
+
+def _post_k8s_slack(namespace, kind, name, reason, detail, severity, diagnostic):
+    """Post a Slack notification directly (no full webhook factory needed)."""
+    import json, requests
+    from settings import SLACK_RELAY_ENDPOINT
+
+    emoji = ":rotating_light:" if severity == "error" else ":warning:"
+    failing = diagnostic.get("failing_pods", [])
+    pod_note = f"\n*Failing pods:* {', '.join(f'`{p}`' for p in failing)}" if failing else ""
+
+    blocks = [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": f"{emoji} *Kubernetes {severity.upper()}* — `{namespace}/{kind}/{name}`",
+            },
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": f"{detail}{pod_note}",
+            },
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": f"*Reason:* `{reason}`",
+            },
+        },
+        {"type": "divider"},
+    ]
+
+    resp = requests.post(
+        SLACK_RELAY_ENDPOINT,
+        headers={"Content-Type": "application/json"},
+        data=json.dumps({"blocks": blocks}),
+    )
+    return resp.status_code
+
+
+# ── Optional: verify HMAC signature from monitor.py ──────────────────────────
+
+def _verify_signature(request_obj) -> bool:
+    import os
+    secret = os.environ.get("RELAYOPS_SECRET", "")
+    if not secret:
+        return True   # signing not configured — allow all
+
+    sig = request_obj.headers.get("X-RelayOps-Signature", "")
+    body = request_obj.get_data()
+    expected = hmaclib.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+
+# ── Route ─────────────────────────────────────────────────────────────────────
+
+@app.route('/k8s-event', methods=['POST'])
+def k8s_event_listener():
+    """
+    Receives Kubernetes incident payloads from the kubectl monitor container.
+    """
+    if not _verify_signature(request):
+        return jsonify({"error": "invalid signature"}), 401
+
+    payload = request.get_json(silent=True)
+    if not payload or payload.get("source") != "kubernetes":
+        return jsonify({"error": "invalid payload"}), 400
+
+    namespace  = payload.get("namespace", "default")
+    kind       = payload.get("kind", "Unknown")
+    name       = payload.get("name", "unknown")
+    reason     = payload.get("reason", "unknown")
+    detail     = payload.get("detail", "")
+    severity   = payload.get("severity", "error")
+    diagnostic = payload.get("diagnostic", {})
+
+    results = {}
+
+    # ── A) Slack ──────────────────────────────────────────────────────────
+    try:
+        slack_status = _post_k8s_slack(namespace, kind, name, reason, detail, severity, diagnostic)
+        results['slack'] = slack_status
+    except Exception as e:
+        print(f"[k8s-event] Slack failed: {e}")
+        results['slack'] = 'error'
+
+    # ── B) OpenProject bug WP ─────────────────────────────────────────────
+    try:
+        wp_id, created = _get_or_create_k8s_bug_wp(
+            namespace, kind, name, reason, detail, diagnostic
+        )
+        results['work_package'] = {'id': wp_id, 'created': created}
+    except Exception as e:
+        print(f"[k8s-event] WP creation failed: {e}")
+        results['work_package'] = 'error'
+        wp_id = None
+
+    # ── C) LLM triage (stubbed — same activation pattern as /glitchtip) ───
+    # Uncomment once llm_investigate_k8s endpoint exists in tasks.py:
+    #
+    # if wp_id:
+    #     agent_prompt = (
+    #         f"A Kubernetes {severity} was detected.\n"
+    #         f"Namespace: {namespace}, Kind: {kind}, Name: {name}\n"
+    #         f"Reason: {reason}\nDetail: {detail}\n"
+    #         f"WP id: {wp_id}\n\n"
+    #         f"Diagnostic context:\n{json.dumps(diagnostic, indent=2)[:2000]}\n\n"
+    #         "Please analyse the logs and describe output, identify the root cause, "
+    #         "and update the OpenProject work package with your findings."
+    #     )
+    #     process_llm.delay('llm_investigate_k8s', agent_prompt, '')
+    #     results['agent'] = 'dispatched'
+
+    results['agent'] = 'stubbed'
+
+    return jsonify({"status": "ok", "results": results}), 200
+
 
 #@app.route('/sendgrid-events', methods=['POST'])
 def sendgrid_event_listener():
@@ -281,6 +482,200 @@ def sendgrid_event_listener():
         else:
             print(f"No handler for event type: {event_type}")
     return jsonify({"status": "ok"}), 200
+
+
+"""
+Drop this route handler into app.py.
+
+Prerequisites
+-------------
+1.  webhooks/glitchtip.py is present (new file).
+2.  settings.py has GLITCHTIP_BASE_URL, GLITCHTIP_API_KEY, and
+    TASK_TYPES includes 'bug'.
+3.  llm/outputs/op.py's create_new_task is importable (it already is).
+4.  A dedup table or dict exists (see IssueTracker below).
+
+Place the import block near the top of app.py alongside the other webhook
+imports, and register the route anywhere in the routes section.
+"""
+
+# ── Imports to add at the top of app.py ────────────────────────────────────
+
+from webhooks.glitchtip import create_glitchtip_webhook
+# process_llm is already imported in app.py via: from tasks import process_llm
+
+
+# ── In-process dedup store ──────────────────────────────────────────────────
+# Keeps (glitchtip_issue_id → openproject_wp_id) in memory.
+# Replace with a DB-backed store (e.g. a small SQLite table or Redis key)
+# once you move to multi-process / multi-replica deployment.
+
+_glitchtip_issue_to_wp: dict[str, int] = {}
+
+
+# ── Helper: create or return existing bug WP ───────────────────────────────
+
+def _get_or_create_bug_wp(issue_id: str, title: str, culprit: str,
+                           level: str, project_name: str,
+                           count: int, permalink: str):
+    """
+    Returns (wp_id, created: bool).
+    Uses the in-process dedup dict to avoid filing duplicate WPs for the
+    same GlitchTip issue.
+    """
+    if issue_id in _glitchtip_issue_to_wp:
+        return _glitchtip_issue_to_wp[issue_id], False
+
+    from llm.outputs.op import create_new_task
+    from settings import TASK_TYPES, PROJECT_IDS_DICT
+
+    bug_type_id = TASK_TYPES.get('bug')
+    if bug_type_id is None:
+        raise ValueError("TASK_TYPES['bug'] not configured in settings.py")
+
+    description_raw = (
+        f"**Level:** {level}  \n"
+        f"**Culprit:** `{culprit}`  \n"
+        f"**Occurrences:** {count}  \n"
+        f"**GlitchTip link:** {permalink}  \n"
+    )
+
+    # create_new_task lives in llm/outputs/op.py and accepts **attrs that
+    # are forwarded to parse_task(); type= takes a WorkPackageType-like
+    # object with an .id attribute.
+    class _BugType:
+        id = bug_type_id
+
+    wp = create_new_task(
+        title=f"[BUG] {title}",
+        project_name=list(PROJECT_IDS_DICT.keys())[0],  # default project
+        type=_BugType(),
+        description=dict(
+            format='markdown',
+            raw=description_raw,
+            html=f'<p>{description_raw}</p>',
+        ),
+    )
+
+    wp_id = wp.id if wp and hasattr(wp, 'id') else None
+    if wp_id:
+        _glitchtip_issue_to_wp[issue_id] = wp_id
+
+    return wp_id, True
+
+
+# ── Route ───────────────────────────────────────────────────────────────────
+
+@app.route('/glitchtip', methods=['POST'])
+def glitchtip_event_listener():
+    """
+    Receives GlitchTip (or Sentry-compatible) error webhook payloads.
+
+    Fan-out:
+        A) Slack notification  (synchronous — fast)
+        B) OpenProject bug WP  (synchronous — deduped)
+        C) LLM triage agent    (async Celery task — stubbed until agent
+                                endpoint exists in tasks.py)
+
+    GlitchTip webhook configuration:
+        URL:    https://<your-domain>/glitchtip
+        Events: Issue created / Issue reopened  (tick both)
+    """
+    payload = request.get_json(silent=True)
+    if not payload:
+        return jsonify({"error": "empty or non-JSON payload"}), 400
+
+    token = request.args.get('token', '')
+    repo = request.args.get('repo', '')
+
+    if not token:
+        return jsonify({"error": "missing token"}), 400
+    if not repo:
+        return jsonify({"error": "missing repo"}), 400
+
+    if not hmac.compare_digest(token, GLITCHTIP_WEBHOOK_TOKEN):
+        return jsonify({"error": "unauthorized"}), 401
+
+    # ── Extract fields from payload ─────────────────────────────────────
+    issue_id     = str(payload.get('id', ''))
+    title        = payload.get('title', 'Unknown error')
+    culprit      = payload.get('culprit', 'unknown')
+    level        = payload.get('level', 'error')
+    count        = int(payload.get('count', 1))
+    permalink    = payload.get('permalink', '')
+    project_info = payload.get('project', {})
+    project_name = project_info.get('name', 'unknown')
+
+    if not issue_id:
+        return jsonify({"error": "missing issue id"}), 400
+
+    # Determine event type: GlitchTip doesn't always include an explicit
+    # event key, so we derive it from the status field.
+    status     = payload.get('status', 'unresolved')
+    event_type = 'new_issue' if status == 'unresolved' else status
+
+    results = {}
+
+    # ── A) Slack notification ────────────────────────────────────────────
+    try:
+        webhook = create_glitchtip_webhook(
+            event_type=event_type,
+            issue_id=issue_id,
+            title=title,
+            culprit=culprit,
+            level=level,
+            project_name=project_name,
+            count=count,
+            permalink=permalink,
+        )
+        slack_status = webhook.post()
+        results['slack'] = slack_status
+    except Exception as e:
+        print(f"[glitchtip] Slack notification failed: {e}")
+        results['slack'] = 'error'
+
+    # ── B) OpenProject bug WP (deduped) ──────────────────────────────────
+    try:
+        wp_id, created = _get_or_create_bug_wp(
+            issue_id=issue_id,
+            title=title,
+            culprit=culprit,
+            level=level,
+            project_name=project_name,
+            count=count,
+            permalink=permalink,
+        )
+        results['work_package'] = {'id': wp_id, 'created': created}
+    except Exception as e:
+        print(f"[glitchtip] OpenProject WP creation failed: {e}")
+        results['work_package'] = 'error'
+        wp_id = None
+
+    # ── C) LLM triage agent (Celery, async) ──────────────────────────────
+    # Stubbed: uncomment once 'llm_investigate_error' endpoint exists in
+    # tasks.py and the agent toolset (GlitchTip detail reader +
+    # GitHub code search + update_work_package) is wired up.
+    #
+    # if wp_id:
+    #     agent_prompt = (
+    #         f"A new {level} error was detected in project '{project_name}'.\n"
+    #         f"Title: {title}\n"
+    #         f"Culprit: {culprit}\n"
+    #         f"GlitchTip link: {permalink}\n"
+    #         f"OpenProject WP id: {wp_id}\n\n"
+    #         "Please: (1) fetch the full GlitchTip report, "
+    #         "(2) search the GitHub repo for the culprit file/function, "
+    #         "(3) summarise findings and update the OpenProject work package."
+    #     )
+    #     process_llm.delay('llm_investigate_error', agent_prompt, '')
+    #     results['agent'] = 'dispatched'
+    if wp_id:
+        launch_agent_job.delay(issue_id=issue_id, repo=repo)
+        results['agent'] = 'dispatched'
+    else:
+        results['agent'] = 'stubbed'
+
+    return jsonify({"status": "ok", "results": results}), 200
 
 
 # Pretty print backup JSONs...

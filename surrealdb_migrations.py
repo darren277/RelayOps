@@ -26,8 +26,7 @@ class WikiPage:
 
 
 async def migrate_wiki_data_DO_NOT_USE(wiki_page_id: int):
-    from pyopenproject.openproject import OpenProject
-    from pyopenproject.model.project import Project
+    from tools.helpers.op import OpenProject
 
     op = OpenProject(url=f"http://localhost:{OP_PORT}", api_key=OPENPROJECT_API_KEY)
     wiki_pages_service = op.get_wiki_page_service()

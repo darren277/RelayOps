@@ -146,3 +146,7 @@ python3 migrations.py
 ```
 
 Note that you have to use the same embedding model for both the migration and the search queries.
+
+## TODO
+
+Switch to `pip-tools` to avoid pip freezing a bunch of excess unneeded packages.
