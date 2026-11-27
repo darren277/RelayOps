@@ -100,3 +100,19 @@ rabbitmq-secret:
 
 rabbitmq-console:
 	kubectl port-forward -n $(NAMESPACE) svc/relayops-rabbitmq 15672:15672
+
+# ---- local stack, no Kubernetes (docs/LOCAL.md)
+local-bot:
+	docker build -t coding-bot:local micro/coding
+
+local-up:
+	docker compose -f docker-compose.local.yml up -d --build
+
+local-tunnel:
+	docker compose -f docker-compose.local.yml --profile tunnel up -d
+
+local-down:
+	docker compose -f docker-compose.local.yml --profile tunnel down
+
+local-logs:
+	docker compose -f docker-compose.local.yml logs -f --tail=100

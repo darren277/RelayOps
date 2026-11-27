@@ -1,0 +1,80 @@
+# RelayOps on one machine (laptop), no Kubernetes. See docs/LOCAL.md.
+#
+#   docker build -t coding-bot:local micro/coding                       # the bot image (once / after changes)
+#   docker compose -f docker-compose.local.yml up -d --build            # rabbitmq, web, api, worker
+#   docker compose -f docker-compose.local.yml --profile tunnel up -d   # + the Cloudflare tunnel
+#
+# Who can reach what:
+#   web     the webhook receiver. No published port and no Docker access; only the tunnel reaches it,
+#           and the tunnel forwards only /glitchtip and /openproject (deploy/cloudflared/config.yml).
+#   api     the same app for the org layer (coding.toml url = http://localhost:5081). Bound to
+#           127.0.0.1 only; reads job status from Docker. Never put it behind the tunnel.
+#   worker  celery: fetches GlitchTip details and launches coding-bot containers (Docker access + the
+#           bot's GitHub and OpenAI keys). Mounting the Docker socket gives it control of Docker on
+#           this machine, so it only ever runs code from this repo.
+# Values come from .env next to this file (the same .env the Makefile uses).
+
+name: relayops-local
+
+x-env: &env
+  PORT: "5000"
+  CELERY_BROKER_URL: amqp://guest:guest@rabbitmq:5672//
+  CODING_BOT_RUNNER: docker
+  CODING_BOT_DEPLOYMENT: coding-bot
+  CODING_BOT_IMAGE_FULL: ${CODING_BOT_IMAGE_FULL:-coding-bot:local}
+  CODING_BOT_REPOS: ${CODING_BOT_REPOS:-}
+  CODING_BOT_OP_RULES: ${CODING_BOT_OP_RULES:-[]}
+  CODING_BOT_CODEX_ARGS: ${CODING_BOT_CODEX_ARGS:---full-auto}
+  CODING_JOBS_TOKEN: ${CODING_JOBS_TOKEN:-}
+  GH_USER: ${GH_USER:-relayops-bot}
+  GH_EMAIL: ${GH_EMAIL:-relayops-bot@users.noreply.github.com}
+  GITHUB_REPO: ${GITHUB_REPO:-}
+  GITHUB_TOKEN: ${GITHUB_API_KEY:-}
+  LLM_API_KEY: ${OPENAI_API_KEY:-}
+  SLACK_RELAY_ENDPOINT: ${SLACK_RELAY_ENDPOINT:-}
+  OPENPROJECT_URL: ${OPENPROJECT_URL:-}
+  OPENPROJECT_API_KEY: ${OPENPROJECT_API_KEY:-}
+  OP_WEBHOOKS_SIGN: ${OP_WEBHOOKS_SIGN:-}
+  GLITCHTIP_BASE_URL: ${GLITCHTIP_BASE_URL:-}
+  GLITCHTIP_API_KEY: ${GLITCHTIP_API_KEY:-}
+  GLITCHTIP_WEBHOOK_TOKEN: ${GLITCHTIP_WEBHOOK_TOKEN:-}
+
+x-app: &app
+  image: relayops-local:latest
+  build: {context: ., args: {INSTALL_DOCKER_CLI: "1"}}
+  restart: unless-stopped
+  depends_on: [rabbitmq]
+
+services:
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    restart: unless-stopped
+
+  web:
+    <<: *app
+    environment: *env
+    command: ["gunicorn", "-w", "2", "-b", "0.0.0.0:5000", "app:app"]
+
+  api:
+    <<: *app
+    environment: *env
+    command: ["gunicorn", "-w", "1", "-b", "0.0.0.0:5000", "app:app"]
+    ports: ["127.0.0.1:5081:5000"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+
+  worker:
+    <<: *app
+    environment:
+      <<: *env
+      CODING_BOT_GH: ${CODING_BOT_GH:-}
+      CODING_BOT_OPENAI_API_KEY: ${CODING_BOT_OPENAI_API_KEY:-}
+    command: ["celery", "-A", "tasks", "worker", "--loglevel=info", "--concurrency=2"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"]
+    volumes: ["./deploy/cloudflared:/etc/cloudflared:ro"]
+    depends_on: [web]

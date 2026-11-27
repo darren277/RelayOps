@@ -7,3 +7,6 @@ __pycache__/
 output/myown/
 
 k8s/values.yaml
+
+deploy/cloudflared/config.yml
+deploy/cloudflared/*.json

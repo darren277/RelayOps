@@ -1,0 +1,15 @@
+# Cloudflare Tunnel for RelayOps' public webhooks. Copy to config.yml (gitignored) and fill in.
+#   cloudflared tunnel login                       # once: pick the zone (your domain must be on Cloudflare DNS)
+#   cloudflared tunnel create relayops             # writes <TUNNEL_ID>.json; copy it into this folder
+#   cloudflared tunnel route dns relayops relayops.example.com
+#
+# Only these paths reach the app; everything else (the dashboard, /backups, /coding-jobs, ...) is a 404
+# at Cloudflare and never touches this machine.
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/cloudflared/<TUNNEL_ID>.json
+
+ingress:
+  - hostname: relayops.example.com
+    path: ^/(glitchtip|openproject)$
+    service: http://web:5000
+  - service: http_status:404

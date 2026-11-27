@@ -13,6 +13,8 @@ from webhooks.webhooks import updatedWorkPackageWebhook
 from tasks import process_llm, launch_coding_job, launch_glitchtip_job
 import coding_jobs
 from settings import CODING_JOBS_TOKEN, CODING_BOT_OP_RULES, coding_bot_repos, GITHUB_TOKEN as _GH_TOKEN
+from settings import OP_WEBHOOKS_SIGN
+import hashlib
 
 import json
 
@@ -181,9 +183,21 @@ def create_new_task(title: str, project_name: str):
     return task
 
 
+def _op_signature_ok(raw: bytes):
+    """OpenProject signs webhook bodies with the webhook secret: X-OP-Signature: sha1=<hmac-sha1 hex>.
+    None when no secret is configured, else whether the signature checks out."""
+    if not OP_WEBHOOKS_SIGN:
+        return None
+    expected = "sha1=" + hmac.new(OP_WEBHOOKS_SIGN.encode(), raw, hashlib.sha1).hexdigest()
+    return hmac.compare_digest(request.headers.get("X-OP-Signature", ""), expected)
+
+
 @app.route("/openproject", methods=["POST"])
 def open_project():
-    json_data = request.json
+    signed = _op_signature_ok(request.get_data())
+    if signed is False:
+        return jsonify({"error": "bad signature"}), 401
+    json_data = request.get_json(silent=True) or {}
 
     action = json_data.get('action')
     if not action:
@@ -191,7 +205,9 @@ def open_project():
 
     work_package = json_data.get('work_package')
 
-    if action in ('work_package:created', 'work_package:updated') and isinstance(work_package, dict):
+    if signed is None and action in ('work_package:created', 'work_package:updated'):
+        print("[openproject] OP_WEBHOOKS_SIGN unset: coding bot trigger skipped for an unsigned delivery")
+    if signed and action in ('work_package:created', 'work_package:updated') and isinstance(work_package, dict):
         try:
             _maybe_start_op_coding_job(work_package)
         except Exception as e:      # the bot is optional; never break the existing webhook handling

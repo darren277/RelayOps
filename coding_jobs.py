@@ -19,6 +19,9 @@ Text that reaches the model or the PR body (GlitchTip messages, work package des
 passed through `scrub()` first: best-effort removal of PHI-shaped strings. It isn't a guarantee,
 so keep real patient data out of error messages at the source too.
 
+Where jobs run: CODING_BOT_RUNNER = "k8s" (default: Jobs in the agents namespace) or "docker" (local
+containers on the same machine, coding_docker.py). Both keep the same labels, result line and dedupe.
+
 Pure functions (no settings, no k8s) come first so they can be tested without a cluster.
 """
 
@@ -192,6 +195,15 @@ def job_summary(job: Any, pods: list) -> dict:
 NAMESPACE = "agents"
 
 
+def _docker_runner():
+    """The docker runner module when CODING_BOT_RUNNER=docker, else None (k8s)."""
+    import os
+    if os.environ.get("CODING_BOT_RUNNER", "k8s").lower() == "docker":
+        import coding_docker
+        return coding_docker
+    return None
+
+
 def _k8s():
     from kubernetes import client, config
     try:
@@ -209,6 +221,8 @@ def launch(spec: dict) -> dict:
     """Create the k8s Job for a validated spec (from make_spec). Idempotent per (source, ref): an
     existing Job for the same ref, running or finished, isn't launched again (OpenProject updates and
     webhook retries would otherwise start a second paid run)."""
+    if _docker_runner():
+        return _docker_runner().launch(spec)
     from settings import (CODING_BOT_DEPLOYMENT, CODING_BOT_IMAGE_FULL, GH_EMAIL, GH_USER,
                           CODING_BOT_CODEX_ARGS)
     client = _k8s()
@@ -264,6 +278,8 @@ def launch(spec: dict) -> dict:
 
 
 def status(source: str, ref: str) -> Optional[dict]:
+    if _docker_runner():
+        return _docker_runner().status(source, ref)
     from settings import CODING_BOT_DEPLOYMENT
     client = _k8s()
     jobs = _jobs(client, f"app={CODING_BOT_DEPLOYMENT},coding-source={source},coding-ref={sanitize_ref(ref)}")
@@ -276,6 +292,8 @@ def status(source: str, ref: str) -> Optional[dict]:
 
 
 def list_jobs(source: Optional[str] = None, limit: int = 100) -> list[dict]:
+    if _docker_runner():
+        return _docker_runner().list_jobs(source, limit)
     from settings import CODING_BOT_DEPLOYMENT
     client = _k8s()
     sel = f"app={CODING_BOT_DEPLOYMENT}" + (f",coding-source={source}" if source else "")

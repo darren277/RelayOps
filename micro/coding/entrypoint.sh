@@ -17,7 +17,7 @@ set -euo pipefail
 : "${TASK_TITLE:?missing}" "${TASK_PROMPT:?missing}" "${PR_BODY:?missing}"
 : "${GH_PAT:?missing}" "${OPENAI_API_KEY:?missing}" "${GH_USER:?missing}" "${GH_EMAIL:?missing}"
 
-TERM_LOG=/dev/termination-log
+TERM_LOG="${TERM_LOG:-/dev/termination-log}"   # docker runner: a file read back with docker cp
 STAGE=start
 result() { jq -cn "$@" > "$TERM_LOG" 2>/dev/null || true; }
 trap 'rc=$?; [ $rc -ne 0 ] && result --arg s "$STAGE" --arg c "$rc" "{result:\"failed\", stage:\$s, code:(\$c|tonumber)}"' EXIT
@@ -46,7 +46,8 @@ git checkout --quiet -b "$BRANCH"
 STAGE=agent
 chown -R node:node /workspace/repo
 # shellcheck disable=SC2086  # CODEX_ARGS is a deliberate word list
-runuser -u node -- env -i HOME=/home/node PATH="$PATH" OPENAI_API_KEY="$OPENAI_API_KEY" \
+timeout --kill-after=30 "${AGENT_TIMEOUT_S:-1500}" \
+  runuser -u node -- env -i HOME=/home/node PATH="$PATH" OPENAI_API_KEY="$OPENAI_API_KEY" \
   codex exec ${CODEX_ARGS:---full-auto} "$TASK_PROMPT"
 chown -R root:root /workspace/repo
 

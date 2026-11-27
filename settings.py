@@ -135,3 +135,7 @@ CODING_BOT_OP_RULES = os.getenv("CODING_BOT_OP_RULES", "[]")
 
 def coding_bot_repos() -> set:
     return {r.strip() for r in CODING_BOT_REPOS.split(",") if r.strip()}
+
+# OpenProject webhook secret (set the same value on the webhook in OpenProject). Without it, OpenProject
+# webhooks still relay to Slack, but they can't start coding jobs (the endpoint is public).
+OP_WEBHOOKS_SIGN = os.getenv("OP_WEBHOOKS_SIGN", "")
